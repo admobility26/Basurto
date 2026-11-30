@@ -1,3 +1,4 @@
+import {BackupJobs} from './backup-jobs.mjs';
 import {Backups} from './backups.mjs';
 import {AccessLinks} from './access-links.mjs';
 import {Schools,DEFAULT_SCHOOL,officeName,publicSchool,authorizePlatformOwner,subscriptionActive} from './schools.mjs';
@@ -17,12 +18,15 @@ export class BasurtoOffice extends DurableObject {
  constructor(ctx,env){super(ctx,env);this.ctx=ctx;this.env=env;const sql=ctx.storage.sql;
   ctx.storage.transactionSync(()=>{sql.exec(SCHEMA);sql.exec('CREATE TABLE IF NOT EXISTS request_limits(key TEXT PRIMARY KEY, count INTEGER NOT NULL, until REAL NOT NULL)')});
   this.store=new Store({all:(q,...p)=>sql.exec(q,...p).toArray(),run:(q,...p)=>{sql.exec(q,...p).toArray()},tx:fn=>ctx.storage.transactionSync(fn)},env);
-  this.backups=new Backups(this.store,env);this.accessLinks=new AccessLinks(this.store);this.schools=new Schools(this.store);this.schoolConfig={...DEFAULT_SCHOOL,keyHash:''};
-  this.training=new Training(this.store);this.training.initialize();this.packages=new Packages(this.store,env,ctx);
+  this.backups=new Backups(this.store,env);this.backupJobs=new BackupJobs(this.store,env);this.accessLinks=new AccessLinks(this.store);this.schools=new Schools(this.store);this.schoolConfig={...DEFAULT_SCHOOL,keyHash:''};
+  this.training=new Training(this.store);this.training.initialize();this.packages=new Packages(this.store,env,ctx);this.packages.guard=()=>this.requireAvailable();
  }
- async backupSchool(school){return this.ctx.blockConcurrencyWhile(()=>this.backups.create(school))}
- async backupList(school){return this.backups.list(school)}
- async restoreSchool(school,key,confirmation){return this.ctx.blockConcurrencyWhile(()=>this.backups.restore(school,key,confirmation))}
+ requireAvailable(){if(this.backupJobs.isRestoring())throw new Problem('Restauración en curso. Conserva tus cambios pendientes y espera a que mantenimiento termine.',503)}
+ async scheduleBackupAlarm(){const old=await this.ctx.storage.getAlarm(),next=Date.now()+1000;if(!old||old>next)await this.ctx.storage.setAlarm(next)}
+ async backupSchool(school,actor='system'){const job=await this.backupJobs.begin(school,actor);await this.scheduleBackupAlarm();return {job}}
+ async backupList(school){return {copies:await this.backups.list(school),job:this.backupJobs.latest(school)}}
+ async restoreSchool(school,key,confirmation,actor){const job=await this.backupJobs.begin(school,actor,{key,confirmation});await this.scheduleBackupAlarm();return {job}}
+ async retryBackup(school,id){const job=this.backupJobs.retry(school,id);await this.scheduleBackupAlarm();return {job}}
  async scheduledBackups(){const ns=this.env.LOCAL_DEVELOPMENT==='true'?this.env.OFFICE:this.env.OFFICE.jurisdiction('eu');for(const c of this.schools.list()){try{if(c.id==='basurto')await this.backupSchool(c.id);else await ns.get(ns.idFromName(officeName(c.id))).backupSchool(c.id)}catch{this.store.run('INSERT INTO audit(actor,action,entity,at) VALUES(?,?,?,?)','system','backup_failed',c.id,new Date().toISOString())}}}
  issueInitialInvite(identity,data){try{return {value:this.accessLinks.issue(identity,data,true)}}catch(e){return {error:e instanceof Problem?e.message:'No se pudo crear el enlace',status:e instanceof Problem?e.status:500}}}
  hasSchoolAdministrator(){return Boolean(this.store.one("SELECT 1 FROM users WHERE role IN ('admin','manager') AND substr(id,1,9)!='platform_'"))}
@@ -31,7 +35,7 @@ export class BasurtoOffice extends DurableObject {
  school(id,full=false){const c=this.schools.get(id);if(!c||full)return c;const {logo,cover,...rest}=c;return rest}
  configureSchool(config){this.schoolConfig={...this.schoolConfig,...config};this.packages.schoolId=config.id;if(config.id!=='basurto')this.store.env={...this.env,ADMIN_EMAIL:config.adminEmail,ADMIN_ACTIVATION_HASH:config.activationHash,ADMIN_ACTIVATION_EXPIRES:config.activationExpires,ADMIN_RECOVERY_HASH:null};}
  async fetch(request){try{
-  const url=new URL(request.url),path=url.pathname,store=this.store;
+  const url=new URL(request.url),path=url.pathname,store=this.store;if(!path.startsWith('/api/schools'))this.requireAvailable();
   if(request.method==='GET'&&path==='/api/schools')return json({schools:this.schools.list()});
   if(request.method==='GET'&&path==='/api/config')return json({demo:false,setup:store.setupAvailable(),school:publicSchool(this.schoolConfig)});
   const token=(request.headers.get('Cookie')||'').split(';').map(x=>x.trim()).find(x=>x.startsWith('basurto='))?.slice(8)||'';
@@ -65,7 +69,7 @@ export class BasurtoOffice extends DurableObject {
   const reader=request.body?.getReader();if(!reader)throw new Problem('Solicitud inválida');let size=0,chunks=[];
   while(true){const {value,done}=await reader.read();if(done)break;size+=value.length;if(size>bodyLimit){await reader.cancel();throw new Problem('Solicitud demasiado grande',413)}chunks.push(value)}
   let data;try{data=JSON.parse(Buffer.concat(chunks).toString('utf8'))}catch{throw new Problem('Solicitud inválida')}
-  if(!data||typeof data!=='object'||Array.isArray(data))throw new Problem('Solicitud inválida');
+  if(!data||typeof data!=='object'||Array.isArray(data))throw new Problem('Solicitud inválida');if(!path.startsWith('/api/schools'))this.requireAvailable();
   // Rate limit anonymous expensive auth without keeping plaintext network identifiers.
   if(path==='/api/login'||path==='/api/setup'||path==='/api/recover'||path==='/api/school-enter'||path==='/api/schools/maintenance'||path==='/api/access-accept'){
    const {digest}=await import('./store.mjs');const key=digest((request.headers.get('CF-Connecting-IP')||'local')+':'+path),now=Date.now()/1000;
@@ -87,7 +91,7 @@ export class BasurtoOffice extends DurableObject {
   }
   const user=store.authenticate(token);
   if(!same(request.headers.get('X-CSRF-Token')||'',user.csrf))throw new Problem('Sesión no válida',403);
-  if(path==='/api/schools/backups'){authorizePlatformOwner(store,user);const c=this.schools.get(data.id);if(!c)throw new Problem('Centro no disponible');const ns=this.env.LOCAL_DEVELOPMENT==='true'?this.env.OFFICE:this.env.OFFICE.jurisdiction('eu'),target=c.id==='basurto'?this:ns.get(ns.idFromName(officeName(c.id)));if(data.action==='create')return json(await target.backupSchool(c.id));if(data.action==='list')return json({copies:await target.backupList(c.id)});if(data.action==='restore'){const limitKey='restore:'+user.id,now=Date.now()/1000,row=store.one('SELECT * FROM request_limits WHERE key=?',limitKey);if(row&&row.until>now&&row.count>=5)throw new Problem('Espera 15 minutos antes de reintentar',429);store.run('INSERT OR REPLACE INTO request_limits VALUES(?,?,?)',limitKey,row&&row.until>now?row.count+1:1,now+900);store.mfa.password(user.id,data.password);if(store.mfa.status(user.id))store.mfa.check(user.id,data.otp);store.run('DELETE FROM request_limits WHERE key=?',limitKey);return json(await target.restoreSchool(c.id,data.key,data.confirmation))}throw new Problem('Operación no válida');}
+  if(path==='/api/schools/backups'){authorizePlatformOwner(store,user);const c=this.schools.get(data.id);if(!c)throw new Problem('Centro no disponible');const ns=this.env.LOCAL_DEVELOPMENT==='true'?this.env.OFFICE:this.env.OFFICE.jurisdiction('eu'),target=c.id==='basurto'?this:ns.get(ns.idFromName(officeName(c.id)));if(data.action==='create')return json(await target.backupSchool(c.id,user.id));if(data.action==='list')return json(await target.backupList(c.id));if(data.action==='retry')return json(await target.retryBackup(c.id,data.job));if(data.action==='restore'){const limitKey='restore:'+user.id,now=Date.now()/1000,row=store.one('SELECT * FROM request_limits WHERE key=?',limitKey);if(row&&row.until>now&&row.count>=5)throw new Problem('Espera 15 minutos antes de reintentar',429);store.run('INSERT OR REPLACE INTO request_limits VALUES(?,?,?)',limitKey,row&&row.until>now?row.count+1:1,now+900);store.mfa.password(user.id,data.password);if(store.mfa.status(user.id))store.mfa.check(user.id,data.otp);store.run('DELETE FROM request_limits WHERE key=?',limitKey);return json(await target.restoreSchool(c.id,data.key,data.confirmation,user.id))}throw new Problem('Operación no válida');}
   if(path==='/api/schools/security'){authorizePlatformOwner(store,user);const key='mfa:'+user.id,now=Date.now()/1000;const attempts=store.one('SELECT * FROM request_limits WHERE key=?',key);if(attempts&&attempts.until>now&&attempts.count>=5)throw new Problem('Espera 15 minutos antes de reintentar',429);store.run('INSERT OR REPLACE INTO request_limits VALUES(?,?,?)',key,attempts&&attempts.until>now?attempts.count+1:1,now+900);let result;if(data.action==='begin')result=store.mfa.begin(user,data.password);else if(data.action==='enable')result=store.mfa.enable(user,data.otp);else if(data.action==='disable')result=store.mfa.disable(user,data.password,data.otp);else throw new Problem('Operación no válida');store.run('DELETE FROM request_limits WHERE key=?',key);return json(result);}
   if(path==='/api/access-link')return json(this.accessLinks.issue(user,data));
   if(path==='/api/schools/invite'){authorizePlatformOwner(store,user);const config=this.schools.get(data.id);if(!config||(config.id==='basurto'&&data.purpose!=='invite'))throw new Problem('Selecciona un centro válido',400);if(!subscriptionActive(config))throw new Problem('Reactiva el centro antes de invitar',409);const ns=this.env.LOCAL_DEVELOPMENT==='true'?this.env.OFFICE:this.env.OFFICE.jurisdiction('eu');if(config.id==='basurto')return json(this.accessLinks.issue({id:user.id},{email:data.email,purpose:'invite',name:data.name},true));const target=ns.get(ns.idFromName(officeName(config.id)));const outcome=await target.issueInitialInvite({id:user.id},{email:data.email,purpose:data.purpose,name:data.name});return outcome.error?json({error:outcome.error},outcome.status):json(outcome.value);}
@@ -104,11 +108,11 @@ export class BasurtoOffice extends DurableObject {
   if(path==='/api/action')return json(store.mutate(user,data));
   throw new Problem('No encontrado',404);
  }catch(e){return json({error:e instanceof Problem?e.message:'No se pudo completar la operación. Inténtalo de nuevo.'},e instanceof Problem?e.status:500)}}
- async cleanupTrainingFiles(){const rows=this.store.all('SELECT object_key FROM training_asset_deletions LIMIT 100');if(!rows.length)return;
+ async cleanupTrainingFiles(){if(this.backupJobs.current())return;const rows=this.store.all('SELECT object_key FROM training_asset_deletions LIMIT 100');if(!rows.length)return;
   await this.ctx.storage.setAlarm(Date.now()+60000);
   for(const row of rows){try{await this.env.TRAINING_FILES.delete(row.object_key);this.store.run('DELETE FROM training_asset_deletions WHERE object_key=?',row.object_key)}catch{break}}
  }
- async alarm(){await this.cleanupTrainingFiles()}
+ async alarm(){if(this.backupJobs.hasWork()){await this.ctx.storage.setAlarm(Date.now()+30000);await this.backupJobs.advance();if(this.backupJobs.hasWork())await this.scheduleBackupAlarm();else await this.cleanupTrainingFiles()}else await this.cleanupTrainingFiles()}
  async upload(request,token){
   let user=this.store.authenticate(token);
   if(!same(request.headers.get('X-CSRF-Token')||'',user.csrf))throw new Problem('Sesión no válida',403);
@@ -126,7 +130,7 @@ export class BasurtoOffice extends DurableObject {
   const assetId=crypto.randomUUID(),key='formation/assets/'+assetId;
   let filename='archivo';try{filename=decodeURIComponent(request.headers.get('X-File-Name')||'archivo').slice(0,160)}catch{}
   await this.env.TRAINING_FILES.put(key,bytes,{httpMetadata:{contentType:mime}});
-  try{user=this.store.authenticate(token);this.store.run('INSERT INTO training_assets VALUES(?,?,?,?,?,?,?,?)',assetId,user.id,kind,mime,size,filename,key,new Date().toISOString())}catch(e){await this.env.TRAINING_FILES.delete(key);throw e}
+  try{this.requireAvailable();user=this.store.authenticate(token);this.store.run('INSERT INTO training_assets VALUES(?,?,?,?,?,?,?,?)',assetId,user.id,kind,mime,size,filename,key,new Date().toISOString())}catch(e){await this.env.TRAINING_FILES.delete(key);throw e}
   return json({id:assetId,filename,size,kind},201);
  }
 

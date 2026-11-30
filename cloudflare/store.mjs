@@ -11,7 +11,7 @@ function password(data){if(typeof data.password!=='string'||data.password.length
 function date(v){if(typeof v!=='string'||!/(Z|[+-]\d\d:\d\d)$/.test(v)||!Number.isFinite(Date.parse(v)))throw new Problem('Fecha y hora inválidas');return new Date(v).toISOString()}
 function canonical(v){if(Array.isArray(v))return v.map(canonical);if(v&&typeof v==='object')return Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])]));return v}
 export class Store {
- constructor(db,env={}){this.db=db;this.env=env;this.mfa=new Mfa(this);this.run('CREATE TABLE IF NOT EXISTS sheet_revisions(id TEXT PRIMARY KEY,lesson_id TEXT NOT NULL,content TEXT NOT NULL,actor TEXT NOT NULL,created_at TEXT NOT NULL)')}
+ constructor(db,env={}){this.db=db;this.env=env;this.mfa=new Mfa(this);this.run('CREATE TABLE IF NOT EXISTS operation_restore_conflicts(id TEXT PRIMARY KEY)');this.run('CREATE TABLE IF NOT EXISTS sheet_revisions(id TEXT PRIMARY KEY,lesson_id TEXT NOT NULL,content TEXT NOT NULL,actor TEXT NOT NULL,created_at TEXT NOT NULL)')}
  all(sql,...params){return this.db.all(sql,...params)}
  one(sql,...params){return this.all(sql,...params)[0]}
  run(sql,...params){return this.db.run(sql,...params)}
@@ -76,7 +76,7 @@ export class Store {
  mutate(user,data){return this.tx(()=>{
   const operation=required(data,'operation_id',100),payload=digest(JSON.stringify(canonical(data)));
   const prior=this.one('SELECT * FROM operations WHERE id=?',operation);
-  if(prior){if(prior.user_id!==user.id||prior.payload!==payload)throw new Problem('Operación incompatible',409);return JSON.parse(prior.result)}
+  if(prior){if(this.one('SELECT 1 FROM operation_restore_conflicts WHERE id=?',operation))throw new Problem('El centro se ha restaurado. Revisa esta propuesta antes de volver a enviarla.',409);if(prior.user_id!==user.id||prior.payload!==payload)throw new Problem('Operación incompatible',409);return JSON.parse(prior.result)}
   const action=data.action,staff=['admin','manager'].includes(user.role);let entity=id();
   if(action==='student'){
    if(!staff)throw new Problem('Acceso no permitido',403);const teacher=required(data,'teacher_id');
@@ -180,6 +180,7 @@ export class Store {
    this.run('UPDATE lessons SET status=?,version=version+1 WHERE id=?',status,entity);
   }else if(action==='incident'){
    const lesson=this.ownedLesson(user,required(data,'lesson_id'));
+   if(data.lesson_context!==undefined&&JSON.stringify(canonical(data.lesson_context))!==JSON.stringify(canonical(Object.fromEntries(['student_id','teacher_id','vehicle_id','trailer_id','start','end'].map(k=>[k,lesson[k]??null])))))throw new Problem('La clase ha cambiado. Revisa la incidencia conservada antes de enviarla.',409);
    if(['cancelled','absent'].includes(lesson.status))throw new Problem('No se puede registrar una incidencia en una clase cancelada o con ausencia',409);
    if(!['accident','breakdown','safety','other'].includes(data.category))throw new Problem('Tipo de incidencia inválido');
    const vehicle=this.one('SELECT name,plate FROM vehicles WHERE id=?',lesson.vehicle_id);let label=vehicle.name+' · '+vehicle.plate;

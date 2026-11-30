@@ -27,6 +27,14 @@ vm.createContext(context);let src=fs.readFileSync('static/app.js','utf8');src=sr
  await assert.rejects(()=>vm.runInContext(`saveAction({action:'delete_record'})`,context),/conexión/);
  await assert.rejects(()=>vm.runInContext(`saveAction({action:'edit_user',password:'private'})`,context),/conexión/);
  assert.equal(vm.runInContext('pending.length',context),0);
+ // A lost response after reviewing a conflict must retry the exact saved operation.
+ vm.runInContext(`state={user:{id:'office',expires:Date.now()/1000+3600},lessons:[]};pending=[{data:{action:'incident',lesson_id:'review',operation_id:'old',description:'Review fixture'},error:'Class changed'}];offline=false;`,context);
+ let submittedId;context.fetch=async(url,opts)=>{submittedId=JSON.parse(opts.body).operation_id;throw Error('response lost')};
+ await vm.runInContext(`sendReviewedProposal(pending[0],{lesson_context:{vehicle_id:'v'}})`,context);
+ assert.notEqual(submittedId,'old');assert.equal(nativeRecord.pending[0].data.operation_id,submittedId);assert.equal(nativeRecord.pending[0].error,undefined);
+ await vm.runInContext('state=null;pending=[];restore()',context);assert.equal(vm.runInContext('pending[0].data.operation_id',context),submittedId);
+ const retryIds=[];context.fetch=async(url,opts)=>{if(url.endsWith('/action')){retryIds.push(JSON.parse(opts.body).operation_id);return {ok:true,json:async()=>({ok:true})}}return {ok:true,json:async()=>({user:{id:'office',expires:Date.now()/1000+3600},server_time:new Date().toISOString(),lessons:[]})}};
+ await vm.runInContext(`tab='today';sync()`,context);assert.deepEqual(retryIds,[submittedId]);assert.equal(vm.runInContext('pending.length',context),0);
  let licenseGates=0;context.recordGate=()=>licenseGates++;
  vm.runInContext(`showLicenseGate=()=>recordGate();state={user:{id:'office',expires:Date.now()/1000+3600}};pending=[{data:{action:'sheet',note:'retain'}}];drafts={lesson:{note:'retain draft'}};offline=false;`,context);
  context.fetch=async()=>({ok:false,status:423,json:async()=>({error:'Centro suspendido'})});

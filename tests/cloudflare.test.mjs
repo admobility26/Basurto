@@ -129,3 +129,10 @@ test('each school admin and manager can create, reset and deactivate teachers',(
  }
 });
 test('sheet conflict resolution preserves earlier received valuation',()=>{const f=fixture(),lesson=f.act(f.a,f.booking).id;const sheet={action:'sheet',lesson_id:lesson,version:1,ratings:{[GOALS[0]]:2},minutes:45,note:'Earlier',next_goal:'Practice'};f.act(f.a,sheet);denies(409,()=>f.act(f.a,{...sheet,note:'Conflicting'}));assert.equal(f.s.one('SELECT note FROM sheets WHERE lesson_id=?',lesson).note,'Earlier');f.act(f.a,{...sheet,version:2,note:'Reviewed'});assert.equal(JSON.parse(f.s.one('SELECT content FROM sheet_revisions WHERE lesson_id=?',lesson).content).note,'Earlier');});
+
+test('offline incident context accepts a completed sheet but rejects a changed vehicle or time',()=>{
+ const f=fixture(),id=f.act(f.a,f.booking).id,lesson=f.db.all('SELECT * FROM lessons WHERE id=?',id)[0],lesson_context=Object.fromEntries(['student_id','teacher_id','vehicle_id','trailer_id','start','end'].map(k=>[k,lesson[k]??null]));
+ f.act(f.a,{action:'sheet',lesson_id:id,version:1,ratings:{[GOALS[0]]:2},next_goal:'Practicar',minutes:60});
+ const data={action:'incident',lesson_id:id,lesson_context,category:'safety',occurred_at:f.booking.start,location:'Pista',description:'Offline fixture',measures:'Review'};
+ assert(f.act(f.a,data).ok);denies(409,()=>f.act(f.a,{...data,lesson_context:{...lesson_context,vehicle_id:'changed'}}));denies(409,()=>f.act(f.a,{...data,lesson_context:{...lesson_context,start:'2026-12-01T09:00:00.000Z'}}));
+});
