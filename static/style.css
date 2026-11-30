@@ -44,3 +44,12 @@ main{padding-top:24px}main>nav{gap:4px;margin-bottom:24px;padding-bottom:12px}ma
 /* Route screens provide their own single Basurto header and lock action. */
 body.routes-active>.native-lock{display:none}
 #trainingBody.routes-expanded{padding:0;overflow:hidden}
+
+/* Practical lesson workflow */
+.next-class { border:2px solid var(--primary,#ffd100); margin-bottom:24px; }
+.next-class .primary { min-height:64px; min-width:200px; font-size:1.2rem; }
+.delivery { font-weight:650; border-left:3px solid #61776c; padding-left:10px; color:#34463d; }
+.sheet-steps { display:flex; flex-wrap:wrap; gap:24px; padding:16px 32px; background:#f0f2f4; color:#20252b; border-radius:12px; }
+#attendanceActions { display:flex; gap:12px; flex-wrap:wrap; }
+#slotOptions { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; }
+@media(max-width:1024px){nav [data-tab="training"] { margin-left:auto; font-size:.9rem; } .agenda .aside { display:none; } .agenda { display:block; }}

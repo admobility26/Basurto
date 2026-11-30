@@ -5,7 +5,7 @@ export class AccessLinks{
  constructor(store){this.s=store;store.run('CREATE TABLE IF NOT EXISTS access_links(token TEXT PRIMARY KEY,purpose TEXT NOT NULL,email TEXT NOT NULL,name TEXT NOT NULL,user_id TEXT,revision TEXT,expires REAL NOT NULL,used INTEGER NOT NULL DEFAULT 0)')}
  issue(actor,data,setup=false){
   if(!setup&&!['admin','manager'].includes(actor.role))throw new Problem('Solo administración y gerencia pueden gestionar invitaciones',403);
-  const email=emailOf(data.email),purpose=setup?(data.purpose==='reset'?'reset':'setup'):data.purpose;
+  const email=emailOf(data.email),purpose=setup?(data.purpose==='invite'?'invite':data.purpose==='reset'?'reset':'setup'):data.purpose;
   if(!['setup','invite','reset'].includes(purpose)||(!setup&&purpose==='setup'))throw new Problem('Operación no permitida',403);
   let target=null,name=String(data.name||'').trim();
   if(purpose==='setup'){if(this.s.one("SELECT 1 FROM users WHERE role IN ('admin','manager') AND substr(id,1,9)!='platform_'"))throw new Problem('Administración ya está activada',409);name='Administración';}

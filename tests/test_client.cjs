@@ -11,6 +11,7 @@ vm.createContext(context);let src=fs.readFileSync('static/app.js','utf8');src=sr
  assert.equal(await vm.runInContext(`state=null;drafts={};restore()`,context),true);assert.equal(vm.runInContext('drafts.lesson.note',context),'Nota ficticia');
  await vm.runInContext(`offline=true;saveAction({action:'book',student_id:'s1',start:'2027-01-01T09:00:00Z'})`,context);assert.equal(vm.runInContext('pending.length',context),1);assert.equal(vm.runInContext('state.lessons.length',context),0);
  await vm.runInContext(`state=null;pending=[];restore()`,context);assert.equal(vm.runInContext('pending.length',context),1);
+ await vm.runInContext('state.user.expires=0;persist();state=null;pending=[]',context);assert.equal(await vm.runInContext('restore()',context),true);assert.equal(vm.runInContext('pending.length',context),1);
  storage.set('basurto-key',Buffer.alloc(32,9).toString('base64'));assert.equal(await vm.runInContext('restore()',context),false);storage.set('basurto-key',key);
  await vm.runInContext('wipe()',context);assert.equal(records.size,0);assert.equal(storage.has('basurto-key'),false);
  let nativeRecord=null;context.window.NativeVault={write:async r=>{nativeRecord=structuredClone(r)},read:async()=>structuredClone(nativeRecord),clear:async()=>{nativeRecord=null}};

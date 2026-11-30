@@ -42,3 +42,17 @@ test('only trusted platform path can issue administrator recovery',()=>{
  assert.throws(()=>a.links.issue({id:'manager',role:'manager'},{purpose:'reset',email:initial.email,user_id:admin.id}));
  const reset=a.links.issue(owner,{purpose:'reset',email:initial.email},true);accept(a.links,reset.token);
 });
+test('platform can invite teacher in selected school without granting elevated role',()=>{
+ const a=fixture(),b=fixture();const link=a.links.issue(owner,{purpose:'invite',email:'new@example.test',name:'New teacher',role:'admin'},true);
+ assert.throws(()=>accept(b.links,link.token));accept(a.links,link.token);
+ assert.equal(a.s.authenticate(a.s.login({username:link.email,password}).token).role,'teacher');
+ assert.throws(()=>accept(a.links,link.token));
+});
+test('office can block teacher access while preserving assignments and revoke sessions',()=>{
+ const a=fixture();const invitation=a.links.issue(owner,{purpose:'invite',email:'block@example.test',name:'Teacher'},true);accept(a.links,invitation.token);
+ const session=a.s.login({username:invitation.email,password}),teacher=a.s.authenticate(session.token),row=a.s.one('SELECT * FROM users WHERE id=?',teacher.id);
+ const data={action:'teacher_access',user_id:teacher.id,revision:a.s.revision(row),active:false,operation_id:'block-test'};
+ assert.throws(()=>a.s.mutate(teacher,data),e=>e.status===403);
+ a.s.mutate(owner,data);assert.throws(()=>a.s.authenticate(session.token));assert.throws(()=>a.s.login({username:invitation.email,password}));assert.equal(a.s.archived('user',teacher.id),false);
+ const blocked=a.s.one('SELECT * FROM users WHERE id=?',teacher.id);a.s.mutate(owner,{...data,active:true,revision:a.s.revision(blocked),operation_id:'unblock-test'});assert.equal(a.s.authenticate(a.s.login({username:invitation.email,password}).token).id,teacher.id);
+});

@@ -17,7 +17,7 @@ export class Store {
  tx(fn){return this.db.tx(fn)}
  archived(kind,entity){return Boolean(this.one('SELECT 1 FROM archived_records WHERE kind=? AND entity=?',kind,entity))}
  revision(row){return digest(JSON.stringify(canonical(row)))}
- account(row){const {password,...safe}=row;return {...safe,revision:this.revision(row)}}
+ account(row){const {password,...safe}=row;return {...safe,archived:this.archived('user',row.id),revision:this.revision(row)}}
  setupAvailable(){return Boolean(this.env.ADMIN_EMAIL&&this.env.ADMIN_ACTIVATION_HASH&&Number(this.env.ADMIN_ACTIVATION_EXPIRES)>seconds()&&!this.one("SELECT 1 FROM users WHERE role IN ('admin','manager') AND substr(id,1,9)!='platform_'"))}
  activate(data){return this.tx(()=>{
   const secret=required(data,'activation',100),username=required(data,'username',100),pass=password(data);
@@ -101,6 +101,14 @@ export class Store {
    if(!['teacher','admin','manager'].includes(role))throw new Problem('Rol inválido');
    if(this.one('SELECT 1 FROM users WHERE username=?',username))throw new Problem('Ese usuario ya existe',409);
    this.run('INSERT INTO users VALUES(?,?,?,?,?,1)',entity,required(data,'name'),username,hash(password(data)),role);
+  }else if(action==='teacher_access'){
+   if(!staff)throw new Problem('Solo oficina puede gestionar accesos',403);
+   entity=required(data,'user_id');const target=this.one("SELECT * FROM users WHERE id=? AND role='teacher'",entity);
+   if(!target||this.archived('user',entity))throw new Problem('Profesor no disponible',404);
+   if(data.revision!==this.revision(target))throw new Problem('La cuenta ha cambiado. Actualiza la lista.',409);
+   if(typeof data.active!=='boolean')throw new Problem('Estado de acceso no válido');
+   this.run('UPDATE users SET active=? WHERE id=?',data.active?1:0,entity);
+   this.run('DELETE FROM sessions WHERE user_id=?',entity);
   }else if(action==='edit_user'){
    if(!staff)throw new Problem('Solo oficina puede editar cuentas',403);
    entity=required(data,'user_id');const target=this.one('SELECT * FROM users WHERE id=? AND active=1',entity);
