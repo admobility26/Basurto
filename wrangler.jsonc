@@ -4,6 +4,7 @@
   "account_id": "a42daa5d5844f10ca43694aaba7ff82b",
   "compatibility_date": "2026-11-06",
   "workers_dev": true,
+  "triggers": {"crons": ["0 3 * * *"]},
   "preview_urls": false,
   "assets": {
     "directory": "./static",

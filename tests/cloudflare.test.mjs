@@ -128,3 +128,4 @@ test('each school admin and manager can create, reset and deactivate teachers',(
  assert.equal(f.s.one('SELECT active FROM users WHERE id=?',id).active,0);
  }
 });
+test('sheet conflict resolution preserves earlier received valuation',()=>{const f=fixture(),lesson=f.act(f.a,f.booking).id;const sheet={action:'sheet',lesson_id:lesson,version:1,ratings:{[GOALS[0]]:2},minutes:45,note:'Earlier',next_goal:'Practice'};f.act(f.a,sheet);denies(409,()=>f.act(f.a,{...sheet,note:'Conflicting'}));assert.equal(f.s.one('SELECT note FROM sheets WHERE lesson_id=?',lesson).note,'Earlier');f.act(f.a,{...sheet,version:2,note:'Reviewed'});assert.equal(JSON.parse(f.s.one('SELECT content FROM sheet_revisions WHERE lesson_id=?',lesson).content).note,'Earlier');});

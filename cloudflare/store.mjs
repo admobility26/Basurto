@@ -1,3 +1,4 @@
+import {Mfa} from './mfa.mjs';
 import { randomBytes, createHash, scryptSync, timingSafeEqual } from 'node:crypto';
 import { GOALS } from './schema.mjs';
 export class Problem extends Error { constructor(message,status=400){super(message);this.status=status} }
@@ -10,7 +11,7 @@ function password(data){if(typeof data.password!=='string'||data.password.length
 function date(v){if(typeof v!=='string'||!/(Z|[+-]\d\d:\d\d)$/.test(v)||!Number.isFinite(Date.parse(v)))throw new Problem('Fecha y hora inválidas');return new Date(v).toISOString()}
 function canonical(v){if(Array.isArray(v))return v.map(canonical);if(v&&typeof v==='object')return Object.fromEntries(Object.keys(v).sort().map(k=>[k,canonical(v[k])]));return v}
 export class Store {
- constructor(db,env={}){this.db=db;this.env=env}
+ constructor(db,env={}){this.db=db;this.env=env;this.mfa=new Mfa(this);this.run('CREATE TABLE IF NOT EXISTS sheet_revisions(id TEXT PRIMARY KEY,lesson_id TEXT NOT NULL,content TEXT NOT NULL,actor TEXT NOT NULL,created_at TEXT NOT NULL)')}
  all(sql,...params){return this.db.all(sql,...params)}
  one(sql,...params){return this.all(sql,...params)[0]}
  run(sql,...params){return this.db.run(sql,...params)}
@@ -55,6 +56,7 @@ export class Store {
    const n=attempt&&attempt.until>seconds()?attempt.attempts+1:1;
    this.run('INSERT OR REPLACE INTO login_attempts VALUES(?,?,?)',username,n,seconds()+900);throw new Problem('Usuario o contraseña incorrectos',401);
   }
+  if(this.mfa.status(u.id)){try{this.mfa.check(u.id,data.otp)}catch(e){this.run('INSERT OR REPLACE INTO login_attempts VALUES(?,?,?)',username,(attempt&&attempt.until>seconds()?attempt.attempts:0)+1,seconds()+900);throw e}}
   this.run('DELETE FROM login_attempts WHERE username=?',username);
   if(data.role!==undefined&&data.role!==u.role)throw new Problem('Contraseña correcta. Selecciona '+({teacher:'Profesor',admin:'Administración',manager:'Gerencia'}[u.role])+' para entrar con esta cuenta.',403);
   return this.session(u.id);
@@ -172,6 +174,7 @@ export class Store {
     if(!ratings||typeof ratings!=='object'||Array.isArray(ratings)||!Object.keys(ratings).length||Object.entries(ratings).some(([k,v])=>!GOALS.includes(k)||!Number.isInteger(v)||v<1||v>4))throw new Problem('Valora al menos un aprendizaje trabajado');
     if(!Number.isInteger(data.minutes)||data.minutes<1||data.minutes>480)throw new Problem('Duración inválida');
     const note=data.note??'';if(typeof note!=='string'||note.length>600)throw new Problem('Observación demasiado larga');
+    this.run('CREATE TABLE IF NOT EXISTS sheet_revisions(id TEXT PRIMARY KEY,lesson_id TEXT NOT NULL,content TEXT NOT NULL,actor TEXT NOT NULL,created_at TEXT NOT NULL)');const previous=this.one('SELECT * FROM sheets WHERE lesson_id=?',entity);if(previous)this.run('INSERT INTO sheet_revisions VALUES(?,?,?,?,?)',id(),entity,JSON.stringify(previous),user.id,now());
     this.run('INSERT OR REPLACE INTO sheets VALUES(?,?,?,?,?,?)',entity,JSON.stringify(ratings),note,required(data,'next_goal',300),data.minutes,now());status='completed';
    }else{status=data.status;if(!['absent','cancelled'].includes(status)||lesson.status!=='planned')throw new Problem('Cambio de estado no permitido')}
    this.run('UPDATE lessons SET status=?,version=version+1 WHERE id=?',status,entity);
