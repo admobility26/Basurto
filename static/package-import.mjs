@@ -2,8 +2,14 @@ import {Unzip,UnzipInflate} from './vendor/fflate/fflate.mjs';
 import {validateManifest,PACKAGE_LIMIT,FILE_LIMIT,FILE_COUNT,safePath} from './package-format.mjs';
 const ignored=p=>p.split('/').some(s=>s==='__MACOSX'||s.startsWith('.'));
 export async function preparePackage(input,progress=()=>{}){
- let files=[];
- if(input.length===1&&/\.zip$/i.test(input[0].name)){
+ input=Array.from(input||[]);let files=[];
+ if(!input.length)throw Error('Selecciona un ZIP o la carpeta completa del curso.');
+ const single=input.length===1&&!input[0].webkitRelativePath?input[0]:null;
+ const signature=single?new Uint8Array(await single.slice(0,4).arrayBuffer()):[];
+ const zipHeader=signature[0]===80&&signature[1]===75&&((signature[2]===3&&signature[3]===4)||(signature[2]===5&&signature[3]===6));
+ if(single&&/\.zip$/i.test(single.name)&&!zipHeader)throw Error('El archivo no es un ZIP válido. Selecciona el curso comprimido o su carpeta completa.');
+ if(single&&/\.json$/i.test(single.name)&&!zipHeader)throw Error('Este es un curso JSON anterior. Impórtalo desde Biblioteca → Manuales y formatos anteriores.');
+ if(zipHeader){
   const zip=input[0];if(zip.size>100*1024*1024)throw Error('El ZIP puede ocupar hasta 100 MB');let total=0,count=0,failure,active=[];
   const unzip=new Unzip(file=>{if(file.name.endsWith('/')||ignored(file.name))return;safePath(file.name);if(++count>FILE_COUNT)throw Error('Demasiados archivos en el ZIP');let size=0,parts=[];active.push(file);file.ondata=(err,data,final)=>{if(err){failure=err;return}size+=data.length;total+=data.length;if(size>FILE_LIMIT||total>PACKAGE_LIMIT){failure=Error('Curso mayor de 150 MB o archivo mayor de 25 MB');file.terminate();return}parts.push(data);if(final){files.push({path:file.name,file:new File(parts,file.name.split('/').pop())});parts=[]}};file.start()});unzip.register(UnzipInflate);
   try{for(let offset=0;offset<zip.size;offset+=8192){unzip.push(new Uint8Array(await zip.slice(offset,offset+8192).arrayBuffer()),offset+8192>=zip.size);if(failure)throw failure;if(offset%1048576===0)progress('Descomprimiendo el curso…');}}catch(e){active.forEach(f=>f.terminate());throw e}

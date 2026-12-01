@@ -53,3 +53,5 @@ body.routes-active>.native-lock{display:none}
 #attendanceActions { display:flex; gap:12px; flex-wrap:wrap; }
 #slotOptions { display:flex; flex-wrap:wrap; gap:8px; margin:12px 0; }
 @media(max-width:1024px){nav [data-tab="training"] { margin-left:auto; font-size:.9rem; } .agenda .aside { display:none; } .agenda { display:block; }}
+
+.course-upload{max-width:1000px;margin:24px auto}.course-upload form{background:#fff;border:1px solid var(--line);border-radius:18px;padding:24px}.course-upload input[type=file]{min-width:0;width:100%}.legacy-materials{margin:24px 0;padding:16px;border:1px solid var(--line);border-radius:12px}.legacy-materials summary{cursor:pointer;font-weight:600}
