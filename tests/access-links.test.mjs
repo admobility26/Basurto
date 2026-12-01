@@ -56,3 +56,34 @@ test('office can block teacher access while preserving assignments and revoke se
  a.s.mutate(owner,data);assert.throws(()=>a.s.authenticate(session.token));assert.throws(()=>a.s.login({username:invitation.email,password}));assert.equal(a.s.archived('user',teacher.id),false);
  const blocked=a.s.one('SELECT * FROM users WHERE id=?',teacher.id);a.s.mutate(owner,{...data,active:true,revision:a.s.revision(blocked),operation_id:'unblock-test'});assert.equal(a.s.authenticate(a.s.login({username:invitation.email,password}).token).id,teacher.id);
 });
+test('direct administrator recovery resolves the existing account and keeps school isolation',()=>{
+ const a=fixture(),b=fixture();
+ const first=a.links.issueAdministrator(owner,'original@example.test');assert.equal(first.purpose,'setup');accept(a.links,first.token);
+ const session=a.s.login({username:first.email,password}),admin=a.s.authenticate(session.token);
+ a.s.run('UPDATE users SET username=? WHERE id=?','renamed@example.test',admin.id);
+ const link=a.links.issueAdministrator(owner,'original@example.test');
+ assert.equal(link.purpose,'reset');assert.equal(link.email,'renamed@example.test');
+ assert(link.expires<=Date.now()/1000+3600);assert(a.s.authenticate(session.token));
+ assert.throws(()=>accept(b.links,link.token));
+ const replacement=a.links.issueAdministrator(owner,'original@example.test');assert.throws(()=>accept(a.links,link.token));
+ accept(a.links,replacement.token);assert.throws(()=>a.s.authenticate(session.token));
+ const after=a.s.authenticate(a.s.login({username:link.email,password}).token);assert.equal(after.id,admin.id);assert.equal(after.role,'admin');
+ assert.throws(()=>accept(a.links,replacement.token));
+ assert.throws(()=>a.links.issue(owner,{email:link.email,purpose:'administrator'}),e=>e.status===403);
+});
+test('direct recovery does not reactivate accounts, replace a manager or guess among administrators',()=>{
+ const a=fixture();const first=a.links.issueAdministrator(owner,'admin@example.test');accept(a.links,first.token);
+ const admin=a.s.one("SELECT * FROM users WHERE role='admin'");
+ a.s.run('UPDATE users SET active=0 WHERE id=?',admin.id);assert.throws(()=>a.links.issueAdministrator(owner,first.email),/desactivada/);
+ a.s.run("UPDATE users SET active=1,role='manager' WHERE id=?",admin.id);assert.throws(()=>a.links.issueAdministrator(owner,first.email),e=>e.status===409);
+ a.s.run("UPDATE users SET role='admin' WHERE id=?",admin.id);
+ a.s.run("INSERT INTO users VALUES('second','Second','second@example.test',?,'admin',1)",admin.password);
+ assert.throws(()=>a.links.issueAdministrator(owner,'unknown@example.test'),/varios administradores/);
+ assert.equal(a.links.issueAdministrator(owner,first.email).email,first.email);
+});
+test('older clients can recover the same activated administrator through their initial-invite action',()=>{
+ const a=fixture();const first=a.links.issue(owner,{purpose:'setup',email:'admin@example.test'},true);accept(a.links,first.token);
+ const link=a.links.issue(owner,{purpose:'setup',email:first.email},true);assert.equal(link.purpose,'reset');accept(a.links,link.token);
+ assert.equal(a.s.one('SELECT count(*) AS n FROM users').n,1);
+ assert.throws(()=>a.links.issue(owner,{purpose:'unexpected',email:first.email},true),e=>e.status===403);
+});
