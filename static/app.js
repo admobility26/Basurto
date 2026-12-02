@@ -169,4 +169,4 @@ async function selectInitialSchool(restored){
  await window.SchoolPortal.start(restored?window.SchoolPortal.current:null);
  return '';
 }
-(async()=>{try{if(!window.NativeVault)await window.BrowserVault?.init();}catch(error){$('#app').textContent=error.message;return}if(!window.NativeVault&&'serviceWorker'in navigator)navigator.serviceWorker.register('/sw.js');const restored=await restore();const warning=await selectInitialSchool(restored);await startAccount();if(warning){const notice=document.createElement('p');notice.className='warning';notice.setAttribute('role','alert');notice.textContent=warning;$('#app').prepend(notice)}})();
+(async()=>{try{if(!window.NativeVault)await window.BrowserVault?.init();}catch(error){$('#app').textContent=error.message;return}/* Demo: no service worker or offline production cache. */const restored=await restore();const warning=await selectInitialSchool(restored);await startAccount();if(warning){const notice=document.createElement('p');notice.className='warning';notice.setAttribute('role','alert');notice.textContent=warning;$('#app').prepend(notice)}})();
